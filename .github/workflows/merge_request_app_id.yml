@@ -4,6 +4,9 @@ on:
     paths:
       - '**/*.csr'
 
+permissions:
+  contents: read
+
 jobs:
   validate-csr-cn:
     runs-on: ubuntu-latest
@@ -14,6 +17,7 @@ jobs:
           fetch-depth: 2
           sparse-checkout: |
             *.csr
+            .github/pull_request_template.md
           sparse-checkout-cone-mode: false
 
       - name: Get changed CSR files
@@ -43,6 +47,12 @@ jobs:
           if [[ ! -s changed-csrs ]]; then
             echo "No CSR files require validation."
             exit 0
+          fi
+
+          if ! curl -fsSL -o shipped.json \
+              https://raw.githubusercontent.com/nextcloud/server/master/core/shipped.json; then
+            echo "::error::Failed to download shipped apps list from nextcloud/server."
+            exit 1
           fi
 
           while IFS= read -r -d '' csr; do
@@ -77,6 +87,13 @@ jobs:
               exit 1
             fi
 
+            if jq -e --arg id "$app_id" '.shippedApps | index($id) != null' shipped.json >/dev/null; then
+              echo "::error file=$csr::App ID '$app_id' is a shipped/bundled Nextcloud app."
+              echo "Shipped apps cannot receive App Store certificates through this repository."
+              echo "See https://github.com/nextcloud/server/blob/master/core/shipped.json"
+              exit 1
+            fi
+
             if [[ "$csr_filename" != "$app_id.csr" ]]; then
               echo "::error file=$csr::CSR path must be <app_id>/<app_id>.csr."
               echo "Expected path: $app_id/$app_id.csr"
@@ -105,3 +122,93 @@ jobs:
               exit 1
             fi
           done < changed-csrs
+
+      - name: Verify appinfo/info.xml app ID
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          csr_count=0
+          while IFS= read -r -d '' _; do
+            csr_count=$((csr_count + 1))
+          done < changed-csrs
+
+          if [[ "$csr_count" -ne 1 ]]; then
+            echo "::error::Can't verify repo automatically."
+            echo "Automatic appinfo/info.xml verification requires exactly one changed CSR file (found $csr_count)."
+            echo "See https://nextcloudappstore.readthedocs.io/en/latest/developer.html#obtaining-a-certificate"
+            exit 1
+          fi
+
+          IFS= read -r -d '' csr < changed-csrs || [[ -n "${csr:-}" ]]
+          app_id="${csr%%/*}"
+
+          printf '%s\n' "${PR_BODY-}" > pr-body.txt
+
+          clone_url=$(grep -Eo 'https://[^[:space:]<>)"]+' pr-body.txt | head -n 1 || true)
+          clone_url="${clone_url%/}"
+          clone_url="${clone_url%.}"
+          clone_url="${clone_url%,}"
+
+          if [[ -z "$clone_url" ]]; then
+            echo "::error::No usable app repository URL found in the pull request body."
+            echo "Include a link to your app repository (for example https://example.com/owner/app.git)."
+            echo "See https://nextcloudappstore.readthedocs.io/en/latest/developer.html#obtaining-a-certificate"
+            exit 1
+          fi
+
+          while IFS= read -r template_url; do
+            template_url="${template_url%/}"
+            template_url="${template_url%.}"
+            template_url="${template_url%,}"
+            if [[ "$clone_url" == "$template_url" ]]; then
+              echo "::error::The first URL in the pull request body is a predefined template link."
+              echo "Found: $clone_url"
+              echo "Put a link to your app repository before the checklist links (DCO, AI policy, etc.)."
+              echo "See https://nextcloudappstore.readthedocs.io/en/latest/developer.html#obtaining-a-certificate"
+              exit 1
+            fi
+          done < <(grep -Eo 'https://[^[:space:]<>)"]+' .github/pull_request_template.md || true)
+
+          echo "Using repository: $clone_url"
+
+          clone_dir="${RUNNER_TEMP:-/tmp}/app-repo"
+          rm -rf "$clone_dir"
+
+          if ! git clone --depth 1 "$clone_url" "$clone_dir"; then
+            echo "::error::Failed to clone app repository: $clone_url"
+            echo "Make sure the repository is public and the first https URL in the PR body is a git clone URL."
+            echo "See https://nextcloudappstore.readthedocs.io/en/latest/developer.html#obtaining-a-certificate"
+            exit 1
+          fi
+
+          info_xml="$clone_dir/appinfo/info.xml"
+          if [[ ! -f "$info_xml" ]]; then
+            echo "::error::appinfo/info.xml not found at the repository root."
+            echo "The linked repository must contain appinfo/info.xml."
+            echo "See https://nextcloudappstore.readthedocs.io/en/latest/developer.html#obtaining-a-certificate"
+            exit 1
+          fi
+
+          echo "Using info.xml at: $info_xml"
+
+          info_id=$(sed -n 's/.*<id>\([^<]*\)<\/id>.*/\1/p' "$info_xml" | head -n 1 | tr -d '[:space:]')
+          if [[ -z "$info_id" ]]; then
+            echo "::error file=$info_xml::appinfo/info.xml does not contain an <id> element."
+            echo "See https://nextcloudappstore.readthedocs.io/en/latest/developer.html#obtaining-a-certificate"
+            exit 1
+          fi
+
+          if [[ "$info_id" != "$app_id" ]]; then
+            echo "::error file=$csr::The <id> in appinfo/info.xml does not match the requested app ID."
+            echo "Expected app ID: $app_id"
+            echo "info.xml <id>: $info_id"
+            echo "Repository: $clone_url"
+            echo "The CSR filename, directory, Common Name, and appinfo/info.xml <id> must match."
+            echo "See https://nextcloudappstore.readthedocs.io/en/latest/developer.html#obtaining-a-certificate"
+            exit 1
+          fi
+
+          echo "info.xml <id> matches app ID '$app_id'."

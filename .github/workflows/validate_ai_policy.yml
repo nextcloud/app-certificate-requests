@@ -1,0 +1,55 @@
+name: Validate AI Policy
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  validate-ai-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify AI policy disclosure
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          printf '%s\n' "${PR_BODY-}" > pr-body.txt
+
+          if ! grep -Fq '## AI (if applicable)' pr-body.txt; then
+            echo "::error::AI policy section is missing from the pull request body."
+            echo "Keep the whole PR template, including the AI section."
+            echo "See https://github.com/nextcloud/.github/blob/master/AI_POLICY.md"
+            exit 1
+          fi
+
+          ai_line_re='^\s*-\s*\[[ xX]\]\s*The content of this PR was partly or fully generated using AI'
+          policy_line_re='^\s*-\s*\[[ xX]\]\s*I have read Nextcloud'\''s \[AI Contribution Policy\]'
+
+          if ! grep -qiE "$ai_line_re" pr-body.txt || ! grep -qiE "$policy_line_re" pr-body.txt; then
+            echo "::error::AI policy checkboxes are missing from the pull request body."
+            echo "Keep the whole PR template, including both AI checkboxes."
+            echo "See https://github.com/nextcloud/.github/blob/master/AI_POLICY.md"
+            exit 1
+          fi
+
+          ai_checked=false
+          policy_checked=false
+          if grep -qiE '^\s*-\s*\[[xX]\]\s*The content of this PR was partly or fully generated using AI' pr-body.txt; then
+            ai_checked=true
+          fi
+          if grep -qiE '^\s*-\s*\[[xX]\]\s*I have read Nextcloud'\''s \[AI Contribution Policy\]' pr-body.txt; then
+            policy_checked=true
+          fi
+
+          if [[ "$ai_checked" == true && "$policy_checked" != true ]]; then
+            echo "::error::AI was disclosed but the AI Contribution Policy checkbox is not checked."
+            echo "When the PR content was partly or fully generated using AI, also check that you have read the AI Contribution Policy."
+            echo "See https://github.com/nextcloud/.github/blob/master/AI_POLICY.md"
+            exit 1
+          fi
+
+          echo "AI policy disclosure looks valid."
