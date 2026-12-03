@@ -1,6 +1,7 @@
 name: Validate CSR Common Name
 on:
   pull_request:
+    types: [opened, edited, synchronize, reopened]
     paths:
       - '**/*.csr'
 
@@ -40,6 +41,8 @@ jobs:
           fi
 
       - name: Validate each CSR
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -87,11 +90,14 @@ jobs:
               exit 1
             fi
 
-            if jq -e --arg id "$app_id" '.shippedApps | index($id) != null' shipped.json >/dev/null; then
-              echo "::error file=$csr::App ID '$app_id' is a shipped/bundled Nextcloud app."
-              echo "Shipped apps cannot receive App Store certificates through this repository."
-              echo "See https://github.com/nextcloud/server/blob/master/core/shipped.json"
-              exit 1
+            # Renewals overwrite an existing CSR; only block new requests for shipped apps.
+            if ! git cat-file -e "$BASE_SHA:$csr" 2>/dev/null; then
+              if jq -e --arg id "$app_id" '.shippedApps | index($id) != null' shipped.json >/dev/null; then
+                echo "::error file=$csr::App ID '$app_id' is a shipped/bundled Nextcloud app."
+                echo "Shipped apps cannot receive App Store certificates through this repository."
+                echo "See https://github.com/nextcloud/server/blob/master/core/shipped.json"
+                exit 1
+              fi
             fi
 
             if [[ "$csr_filename" != "$app_id.csr" ]]; then
@@ -135,8 +141,13 @@ jobs:
             csr_count=$((csr_count + 1))
           done < changed-csrs
 
+          if [[ "$csr_count" -eq 0 ]]; then
+            echo "No CSR files require appinfo/info.xml verification."
+            exit 0
+          fi
+
           if [[ "$csr_count" -ne 1 ]]; then
-            echo "::error::Can't verify repo automatically."
+            echo "::warning::Can't verify repo automatically."
             echo "Automatic appinfo/info.xml verification requires exactly one changed CSR file (found $csr_count)."
             echo "See https://nextcloudappstore.readthedocs.io/en/latest/developer.html#obtaining-a-certificate"
             exit 1
@@ -147,46 +158,52 @@ jobs:
 
           printf '%s\n' "${PR_BODY-}" > pr-body.txt
 
-          clone_url=$(grep -Eo 'https://[^[:space:]<>)"]+' pr-body.txt | head -n 1 || true)
-          clone_url="${clone_url%/}"
-          clone_url="${clone_url%.}"
-          clone_url="${clone_url%,}"
-
-          if [[ -z "$clone_url" ]]; then
-            echo "::error::No usable app repository URL found in the pull request body."
-            echo "Include a link to your app repository (for example https://example.com/owner/app.git)."
-            echo "See https://nextcloudappstore.readthedocs.io/en/latest/developer.html#obtaining-a-certificate"
-            exit 1
-          fi
-
+          : > template-urls.txt
           while IFS= read -r template_url; do
             template_url="${template_url%/}"
             template_url="${template_url%.}"
             template_url="${template_url%,}"
-            if [[ "$clone_url" == "$template_url" ]]; then
-              echo "::error::The first URL in the pull request body is a predefined template link."
-              echo "Found: $clone_url"
-              echo "Put a link to your app repository before the checklist links (DCO, AI policy, etc.)."
-              echo "See https://nextcloudappstore.readthedocs.io/en/latest/developer.html#obtaining-a-certificate"
-              exit 1
+            [[ -n "$template_url" ]] && printf '%s\n' "$template_url" >> template-urls.txt
+          done < <(grep -Eo 'https://[^][:space:]<>)"]+' .github/pull_request_template.md || true)
+
+          clone_url=
+          while IFS= read -r candidate; do
+            candidate="${candidate%/}"
+            candidate="${candidate%.}"
+            candidate="${candidate%,}"
+            [[ -z "$candidate" ]] && continue
+            if grep -Fxq "$candidate" template-urls.txt; then
+              continue
             fi
-          done < <(grep -Eo 'https://[^[:space:]<>)"]+' .github/pull_request_template.md || true)
+            clone_url="$candidate"
+            break
+          done < <(grep -Eo 'https://[^][:space:]<>)"]+' pr-body.txt || true)
+
+          if [[ -z "$clone_url" ]]; then
+            echo "::warning::Can't verify repo automatically."
+            echo "No usable app repository URL found in the pull request body."
+            echo "Include a link to your app repository (for example https://example.com/owner/app.git)."
+            echo "See https://nextcloudappstore.readthedocs.io/en/latest/developer.html#obtaining-a-certificate"
+            exit 1
+          fi
 
           echo "Using repository: $clone_url"
 
           clone_dir="${RUNNER_TEMP:-/tmp}/app-repo"
           rm -rf "$clone_dir"
 
-          if ! git clone --depth 1 "$clone_url" "$clone_dir"; then
-            echo "::error::Failed to clone app repository: $clone_url"
+          if ! GIT_TERMINAL_PROMPT=0 git clone --depth 1 "$clone_url" "$clone_dir"; then
+            echo "::warning::Can't verify repo automatically."
+            echo "Failed to clone app repository: $clone_url"
             echo "Make sure the repository is public and the first https URL in the PR body is a git clone URL."
             echo "See https://nextcloudappstore.readthedocs.io/en/latest/developer.html#obtaining-a-certificate"
             exit 1
           fi
 
-          info_xml="$clone_dir/appinfo/info.xml"
-          if [[ ! -f "$info_xml" ]]; then
-            echo "::error::appinfo/info.xml not found at the repository root."
+          info_xml=$(find "$clone_dir" -path '*/appinfo/info.xml' -type f -print -quit)
+          if [[ -z "$info_xml" ]]; then
+            echo "::warning::Can't verify repo automatically."
+            echo "No appinfo/info.xml found in the repository."
             echo "The linked repository must contain appinfo/info.xml."
             echo "See https://nextcloudappstore.readthedocs.io/en/latest/developer.html#obtaining-a-certificate"
             exit 1
@@ -196,7 +213,8 @@ jobs:
 
           info_id=$(sed -n 's/.*<id>\([^<]*\)<\/id>.*/\1/p' "$info_xml" | head -n 1 | tr -d '[:space:]')
           if [[ -z "$info_id" ]]; then
-            echo "::error file=$info_xml::appinfo/info.xml does not contain an <id> element."
+            echo "::warning::Can't verify repo automatically."
+            echo "appinfo/info.xml does not contain an <id> element."
             echo "See https://nextcloudappstore.readthedocs.io/en/latest/developer.html#obtaining-a-certificate"
             exit 1
           fi
