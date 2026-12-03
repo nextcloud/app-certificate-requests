@@ -27,7 +27,8 @@ jobs:
           fi
 
           ai_line_re='^\s*-\s*\[[ xX]\]\s*The content of this PR was partly or fully generated using AI'
-          policy_line_re='^\s*-\s*\[[ xX]\]\s*I have read Nextcloud'\''s \[AI Contribution Policy\]'
+          # Accept minor rewording / doubled markdown links around "AI Contribution Policy"
+          policy_line_re='^\s*-\s*\[[ xX]\]\s*I have read .*AI Contribution Policy'
 
           if ! grep -qiE "$ai_line_re" pr-body.txt || ! grep -qiE "$policy_line_re" pr-body.txt; then
             echo "::error::AI policy checkboxes are missing from the pull request body."
@@ -41,7 +42,7 @@ jobs:
           if grep -qiE '^\s*-\s*\[[xX]\]\s*The content of this PR was partly or fully generated using AI' pr-body.txt; then
             ai_checked=true
           fi
-          if grep -qiE '^\s*-\s*\[[xX]\]\s*I have read Nextcloud'\''s \[AI Contribution Policy\]' pr-body.txt; then
+          if grep -qiE '^\s*-\s*\[[xX]\]\s*I have read .*AI Contribution Policy' pr-body.txt; then
             policy_checked=true
           fi
 
