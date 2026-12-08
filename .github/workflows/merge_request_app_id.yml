@@ -98,6 +98,13 @@ jobs:
                 echo "See https://github.com/nextcloud/server/blob/master/core/shipped.json"
                 exit 1
               fi
+
+              if jq -e --arg id "$app_id" 'index($id) != null' forbidden-app-ids.json >/dev/null; then
+                echo "::error file=$csr::App ID '$app_id' is too generic and cannot be used."
+                echo "Choose a more specific app ID that describes your app."
+                echo "See https://nextcloudappstore.readthedocs.io/en/latest/developer.html#obtaining-a-certificate"
+                exit 1
+              fi
             fi
 
             if [[ "$csr_filename" != "$app_id.csr" ]]; then

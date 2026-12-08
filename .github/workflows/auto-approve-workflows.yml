@@ -1,0 +1,55 @@
+name: Auto-approve workflows for single new CSR requests
+
+# pull_request_target runs in the base repo context without needing approval.
+# It never checks out PR code; it only reads the PR's file list via the API.
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: write # add/remove the "Manual Review Needed" label
+
+jobs:
+  approve:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Approve pending workflow runs if the only change is one new CSR file in an app folder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # Diff the exact commit that triggered this run (not the PR's current head),
+          # so a later push can't change what gets checked vs. what gets approved.
+          files=$(gh api "repos/$REPO/compare/$BASE_SHA...$SHA" --jq '.files[] | "\(.status) \(.filename)"')
+          echo "Changed files:"; echo "$files"
+          # Exactly one added .csr inside a non-hidden top-level folder (e.g. app_id/app_id.csr).
+          if [ "$(printf '%s\n' "$files" | wc -l)" -ne 1 ] || ! printf '%s' "$files" | grep -qE '^added [^./][^/]*/[^/]+\.csr$'; then
+            echo "Not a single new CSR file in an app folder - leaving approval to a human."
+            gh api -X POST "repos/$REPO/issues/$PR/labels" -f 'labels[]=Manual Review Needed' >/dev/null
+            exit 0
+          fi
+          # A later push may have fixed the PR; drop a stale label (404 if absent is fine).
+          gh api -X DELETE "repos/$REPO/issues/$PR/labels/Manual%20Review%20Needed" >/dev/null 2>&1 || true
+          # Runs may not be created yet; poll briefly and approve every run awaiting approval.
+          approved=0
+          for _ in $(seq 1 12); do
+            ids=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&event=pull_request&status=action_required&per_page=100" \
+              --jq '.workflow_runs[].id')
+            for id in $ids; do
+              echo "Approving run $id"
+              gh api -X POST "repos/$REPO/actions/runs/$id/approve" || echo "Run $id could not be approved (likely already approved)."
+              approved=$((approved + 1))
+            done
+            # Stop once runs were approved and no new ones showed up in this poll.
+            if [ "$approved" -gt 0 ] && [ -z "$ids" ]; then
+              exit 0
+            fi
+            sleep 10
+          done
+          [ "$approved" -gt 0 ] || echo "No runs awaiting approval found for $SHA (they may not need approval)."
