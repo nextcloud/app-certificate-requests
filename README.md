@@ -4,6 +4,7 @@ Read and follow the [App Store documentation on obtaining a certificate](https:/
 
 When you open the pull request:
 
+- Add exactly one certificate signing request (`.csr`) file. If you need several certificates, open a separate pull request for each request.
 - Keep the whole [PR template](.github/pull_request_template.md). Fill it in and tick the boxes that apply, without removing anything.
 - Sign off every commit yourself, as described below.
 - Make sure all automated checks pass, including the DCO check. No certificate is generated until they do.
