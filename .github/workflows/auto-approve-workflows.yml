@@ -13,6 +13,10 @@ permissions:
 
 jobs:
   approve:
+    timeout-minutes: 10
+    concurrency:
+      group: csr-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
       - name: Approve pending workflow runs if the only change is one new CSR file in an app folder
