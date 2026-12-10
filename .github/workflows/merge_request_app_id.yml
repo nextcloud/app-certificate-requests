@@ -10,6 +10,10 @@ permissions:
 
 jobs:
   validate-csr-cn:
+    timeout-minutes: 10
+    concurrency:
+      group: csr-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -96,6 +100,13 @@ jobs:
                 echo "::error file=$csr::App ID '$app_id' is a shipped/bundled Nextcloud app."
                 echo "Shipped apps cannot receive App Store certificates through this repository."
                 echo "See https://github.com/nextcloud/server/blob/master/core/shipped.json"
+                exit 1
+              fi
+
+              if jq -e --arg id "$app_id" 'index($id) != null' forbidden-app-ids.json >/dev/null; then
+                echo "::error file=$csr::App ID '$app_id' is too generic and cannot be used."
+                echo "Choose a more specific app ID that describes your app."
+                echo "See https://nextcloudappstore.readthedocs.io/en/latest/developer.html#obtaining-a-certificate"
                 exit 1
               fi
             fi
