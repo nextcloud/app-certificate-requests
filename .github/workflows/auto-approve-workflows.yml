@@ -15,7 +15,7 @@ jobs:
   approve:
     timeout-minutes: 10
     concurrency:
-      group: csr-${{ github.event.pull_request.number }}
+      group: csr-autoapprove-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
